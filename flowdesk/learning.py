@@ -103,7 +103,13 @@ def allow(rules: dict, strategy: str, symbol: str, feats: dict, score: float | N
         return True, ""
     from . import regime
     if not st.get("enabled", True) and not regime.switched_on(rules, strategy):
-        return False, f"learned: {NAMES.get(strategy, strategy)} is disabled (negative out-of-sample edge)"
+        # Nightly learning used to keep a strategy off when train+validation combined lost money, even if
+        # validation AND the untouched test were both positive. The evidence gate is the authority: if this
+        # combo has a full or probation out-of-sample record, let it through (live kills still apply in guard.check).
+        from . import guard
+        tier, why = guard.evaluate(rules, strategy, symbol, review=False)
+        if not tier:
+            return False, why or f"learned: {NAMES.get(strategy, strategy)} is disabled (negative out-of-sample edge)"
     if strategy == CORE and score is not None and score < float(st.get("params", {}).get("min_score", 0)):
         return False, f"learned: confluence {score:.0f} below the learned minimum {st['params']['min_score']:g}"
     sym = rules.get("symbols", {}).get(symbol)
@@ -406,31 +412,35 @@ def run_cycle(symbols: list[tuple[str, str]] | None = None, progress=None, journ
         seg = {s: summarize(filt(name, tr[s])) for s in ("train", "val", "test")}
         was = st.get("enabled", True)
         v = seg["val"]
+        te = seg["test"]
         both = summarize(filt(name, tr["train"] + tr["val"]))
-        # needs a positive validation edge AND must not be a loser over train+validation combined
-        en = bool(v["n"] >= LIMITS["enable_min_n"] and v["exp_r"] > LIMITS["enable_min_exp"] and both["exp_r"] > 0) if name != CORE else bool(v["n"] == 0 or v["exp_r"] > -0.05 or seg["train"]["exp_r"] > 0)
-        if S.STRATEGIES.get(name, {}).get("fixed"):
-            # fixed (video) rules are never tuned, so the TEST segment is a second untouched out-of-sample check:
-            # on only when validation AND test are both positive and the test has a real sample
-            te = seg["test"]
-            en = bool(en and te["n"] >= LIMITS["fixed_min_test_n"] and (te["exp_r"] or 0) > 0)
+        from . import guard as G
+        oos = G.evidence_tier(v, te, cfg)          # full or probation: val AND test both positive with a real sample
+        # Enable on a proven out-of-sample record even when the older train+validation window lost money
+        # (that used to keep Break & retest off despite val +0.23R and test +0.31R). A clearly negative
+        # test with a real sample still keeps the strategy off (no regime / train-val bypass).
+        if name == CORE:
+            en = bool(oos) or (not G._test_is_clear_loss(te, G.cfg(cfg)) and (v["n"] == 0 or v["exp_r"] > -0.05 or seg["train"]["exp_r"] > 0))
+        else:
+            en = bool(oos)
         per_sym = None
         if S.STRATEGIES.get(name, {}).get("per_symbol"):
-            # per-symbol strategies (LVN ledge): on only for the symbols where validation AND the untouched test are both
-            # positive with a real sample on THAT symbol; blocked on every other symbol (step 4)
+            # per-symbol strategies: on for symbols with a full or probation held-out record (val+test combined),
+            # or with positive validation AND test on that symbol at the loosened sample sizes
             per_sym = {}
             for sym in sorted({t["f"]["symbol"] for t in tr["val"] + tr["test"]}):
                 sv = summarize([t for t in filt(name, tr["val"]) if t["f"]["symbol"] == sym])
                 stt = summarize([t for t in filt(name, tr["test"]) if t["f"]["symbol"] == sym])
-                if sv["n"] >= LIMITS["sym_min_val_n"] and (sv["exp_r"] or 0) > 0 and stt["n"] >= LIMITS["sym_min_test_n"] and (stt["exp_r"] or 0) > 0:
-                    per_sym[sym] = {"val": sv, "test": stt}
+                ho = summarize([t for t in filt(name, tr["val"] + tr["test"]) if t["f"]["symbol"] == sym])
+                tier = G.heldout_tier(ho.get("n") or 0, ho.get("exp_r"), cfg) or G.evidence_tier(sv, stt, cfg)
+                if tier:
+                    per_sym[sym] = {"val": sv, "test": stt, "heldout": ho, "tier": tier}
             en = bool(per_sym)
             st["symbols_on"] = sorted(per_sym)
         if name in ("setup_hvn", "setup_klar"):
             # loss review 2026-11-25: Key Level Absorption stayed on with 3 validation trades and then lost 6 of 7 live
-            # trades. Setups now need the same proof as every other strategy: >= enable_min_n validation trades with a
-            # positive edge, and not a loser over learning + validation combined.
-            en = bool(v["n"] >= LIMITS["enable_min_n"] and (v["exp_r"] or 0) > LIMITS["enable_min_exp"] and (both["exp_r"] or 0) > 0)
+            # trades. Setups now need a positive out-of-sample record (full or probation), same as every other strategy.
+            en = bool(oos)
         qblock = name in (quality.cfg(cfg).get("block_streams") or []) and quality.cfg(cfg).get("enabled", True)
         if qblock:
             en = False
@@ -440,20 +450,26 @@ def run_cycle(symbols: list[tuple[str, str]] | None = None, progress=None, journ
             st["reason"] = "Off: switched off by the quality gate (lost after spread + slippage in the win-rate review)"
         elif per_sym is not None:
             te = seg["test"]
-            st["reason"] = ((f"On for {', '.join(instruments.display(x) for x in sorted(per_sym))} only: validation and test both positive there"
-                             if en else f"Off on every symbol: no symbol has positive validation (>= {LIMITS['sym_min_val_n']} trades) AND test (>= {LIMITS['sym_min_test_n']} trades)")
+            gg = G.cfg(cfg)
+            st["reason"] = ((f"On for {', '.join(instruments.display(x) for x in sorted(per_sym))} only: held-out record positive there (full or probation)"
+                             if en else f"Off on every symbol: no symbol has a positive held-out record (full: val >= {gg['min_val_n']} and test >= {gg['min_test_n']}, or probation: held-out >= {gg['prob_sym_min_n']} trades at > 0R)")
                             + f" (all symbols: {vt}; test " + (f"{te['exp_r']:+.2f}R over {te['n']}" if te["n"] else "no trades") + ")")
-        elif S.STRATEGIES.get(name, {}).get("fixed") and not en and v["n"] >= LIMITS["enable_min_n"] and (v["exp_r"] or 0) > LIMITS["enable_min_exp"] and both["exp_r"] > 0:
-            te = seg["test"]
-            st["reason"] = (f"Off: {vt}, but the untouched test period shows "
-                            + (f"{te['exp_r']:+.2f}R over {te['n']} trades" if te["n"] else "no trades")
-                            + f" - needs a positive test over at least {LIMITS['fixed_min_test_n']} trades")
         elif name in S.STRATEGIES:
-            st["reason"] = (f"On: {vt} and positive over learning + validation combined" if en else
-                            f"Off: {vt} - needs at least {LIMITS['enable_min_n']}" if v["n"] < LIMITS["enable_min_n"] else
-                            f"Off: lost money in validation ({vt})" if v["exp_r"] <= 0 else
-                            f"Off: {vt} - too small an edge" if v["exp_r"] <= LIMITS["enable_min_exp"] else
-                            f"Off: {vt}, but it lost {both['exp_r']:+.2f}R/trade over learning + validation combined")
+            te = seg["test"]
+            gg = G.cfg(cfg)
+            if en:
+                kind = "full" if oos == "full" else "probation"
+                st["reason"] = f"On ({kind}): {vt} and test " + (f"{te['exp_r']:+.2f}R over {te['n']}" if te["n"] else "no trades")
+            elif v["n"] and (v["exp_r"] or 0) > 0 and te["n"] and (te["exp_r"] or 0) <= 0:
+                st["reason"] = (f"Off: {vt}, but the untouched test period shows {te['exp_r']:+.2f}R over {te['n']} trades"
+                                f" - needs a positive test over at least {gg['prob_test_n']} trades")
+            elif v["n"] < gg["prob_val_n"]:
+                st["reason"] = f"Off: {vt} - needs at least {gg['prob_val_n']} validation trades (full: {gg['min_val_n']})"
+            elif (v["exp_r"] or 0) <= 0:
+                st["reason"] = f"Off: lost money in validation ({vt})"
+            else:
+                st["reason"] = (f"Off: {vt}; test " + (f"{te['exp_r']:+.2f}R over {te['n']}" if te["n"] else "no trades")
+                                + f" - needs validation >= {gg['prob_val_n']} and test >= {gg['prob_test_n']} both at > 0R")
         elif name == CORE:
             st["reason"] = f"{'On' if en else 'Off'}: {vt}"
         else:

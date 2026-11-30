@@ -77,27 +77,56 @@ def load_state(journal) -> dict:
     return {**empty_state(), **(s or {})}
 
 
+def _pause_covers(pauses: list, strategy: str, symbol: str, ts: float) -> bool:
+    return any(p["until"] > ts and p["strategy"] == strategy and p["symbol"] in ("*", symbol) for p in pauses)
+
+
+def pauses_freeze_desk(journal, ts: float | None = None, c: dict | None = None, pauses: list | None = None) -> bool:
+    """True when every evidence-gate-qualified combo is covered by a current (or proposed) pause list."""
+    if journal is None:
+        return False
+    from . import guard, learning
+    ts = time.time() if ts is None else ts
+    try:
+        rules = learning.load_rules()
+        combos = guard.allowed_combos(rules, journal, c)
+    except Exception:
+        return False
+    if not combos:
+        return False
+    pause_list = pauses if pauses is not None else load_state(journal).get("pauses") or []
+    return all(_pause_covers(pause_list, x["strategy"], x["symbol"], ts) for x in combos)
+
+
 def blocked(journal, strategy: str, symbol: str, feats: dict | None = None, score: float | None = None,
-            ts: float | None = None) -> tuple[bool, str]:
-    """(True, why) if the daily review has paused / blocked this entry. Expired entries are ignored."""
+            ts: float | None = None, c: dict | None = None) -> tuple[bool, str]:
+    """(True, why) if the daily review has paused / blocked this entry. Expired entries are ignored.
+    Pauses that would halt every still-qualified setup are ignored (fail open) so the review cannot freeze the desk."""
     if journal is None:
         return False, ""
     st = load_state(journal)
     ts = time.time() if ts is None else ts
     from .learning import NAMES
     label, disp = NAMES.get(strategy, strategy), instruments.display(symbol)
+    why = ""
     for p in st["pauses"]:
         if p["until"] > ts and p["strategy"] == strategy and p["symbol"] in ("*", symbol):
             where = "everywhere" if p["symbol"] == "*" else f"on {disp}"
-            return True, f"daily review: {label} is paused {where} until {_vil(p['until'])} ({p['why']})"
-    f = feats or {}
-    for b in st["blocks"]:
-        if b["until"] > ts and b["strategy"] == strategy and str(f.get(b["feature"])) == str(b["bucket"]):
-            return True, f"daily review: {label} blocked for {b['label']} until {_vil(b['until'])} ({b['why']})"
-    ms = (st["min_score"] or {}).get(strategy)
-    if ms and ms["until"] > ts and score is not None and score < ms["min"]:
-        return True, f"daily review: confluence {score:.0f} is below the raised minimum {ms['min']:g} ({ms['why']})"
-    return False, ""
+            why = f"daily review: {label} is paused {where} until {_vil(p['until'])} ({p['why']})"
+            break
+    if not why:
+        f = feats or {}
+        for b in st["blocks"]:
+            if b["until"] > ts and b["strategy"] == strategy and str(f.get(b["feature"])) == str(b["bucket"]):
+                why = f"daily review: {label} blocked for {b['label']} until {_vil(b['until'])} ({b['why']})"
+                break
+    if not why:
+        ms = (st["min_score"] or {}).get(strategy)
+        if ms and ms["until"] > ts and score is not None and score < ms["min"]:
+            why = f"daily review: confluence {score:.0f} is below the raised minimum {ms['min']:g} ({ms['why']})"
+    if why and pauses_freeze_desk(journal, ts, c):
+        return False, ""
+    return bool(why), why
 
 
 def _vil(ts: int) -> str:
@@ -224,12 +253,25 @@ def learn(journal, results: list[dict], rc: dict, now: int, c: dict | None = Non
     def add_pause(strategy, symbol, days, why, kind):
         until = now + int(days * 86400)
         cur = next((p for p in st["pauses"] if p["strategy"] == strategy and p["symbol"] == symbol), None)
+        prev_until = cur["until"] if cur else None
+        prev_why = cur["why"] if cur else None
         if cur:
             if cur["until"] >= until:
                 return
             cur.update(until=until, why=why)
         else:
+            proposed = list(st["pauses"]) + [{"strategy": strategy, "symbol": symbol, "until": until, "why": why, "kind": kind, "set": now}]
+            if pauses_freeze_desk(journal, now, c, proposed):
+                from .learning import NAMES
+                where = "everywhere" if symbol == "*" else f"on {instruments.display(symbol)}"
+                actions.append({"kind": "skip_pause", "strategy": strategy, "symbol": symbol,
+                                "text": f"Skipped pause of {NAMES.get(strategy, strategy)} {where}: it would stop every allowed setup"})
+                return
             st["pauses"].append({"strategy": strategy, "symbol": symbol, "until": until, "why": why, "kind": kind, "set": now})
+        # extending an existing pause: only keep the longer until if it wouldn't freeze the desk
+        if cur and pauses_freeze_desk(journal, now, c, st["pauses"]):
+            cur.update(until=prev_until, why=prev_why)
+            return
         st["pause_log"].append({"key": f"{strategy}|{symbol}", "ts": now})
         from .learning import NAMES
         where = "everywhere" if symbol == "*" else f"on {instruments.display(symbol)}"

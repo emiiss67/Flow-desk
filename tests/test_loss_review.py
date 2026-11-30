@@ -116,8 +116,12 @@ def test_gate_needs_positive_validation_and_test_with_real_samples():
 def test_gate_symbol_needs_held_out_edge_and_cuts_paper_losers():
     c = {"gate": dict(guard.DEFAULTS)}
     assert guard.symbol_ok(_rules(), "core", "NQ=F", None, c)[0]
-    assert not guard.symbol_ok(_rules(held=(5, 0.4)), "core", "NQ=F", None, c)[0]   # too few held-out trades
-    assert not guard.symbol_ok(_rules(held=(19, 0.09)), "core", "NQ=F", None, c)[0]  # edge too thin
+    assert not guard.symbol_ok(_rules(held=(4, 0.4)), "core", "NQ=F", None, c)[0]   # below probation (needs 5)
+    assert guard.symbol_ok(_rules(held=(5, 0.4)), "core", "NQ=F", None, c)[0]       # probation: 5 trades at > 0R
+    assert guard.symbol_tier(_rules(held=(5, 0.4)), "core", "NQ=F", None, c)[0] == "probation"
+    assert guard.symbol_ok(_rules(held=(19, 0.09)), "core", "NQ=F", None, c)[0]      # 0.09R is probation, not full
+    assert guard.symbol_tier(_rules(held=(19, 0.09)), "core", "NQ=F", None, c)[0] == "probation"
+    assert not guard.symbol_ok(_rules(held=(19, 0.0)), "core", "NQ=F", None, c)[0]   # not strictly positive
     assert not guard.symbol_ok(_rules(), "core", "EURUSD=X", None, c)[0]             # no record at all
     guard._live_cache.update(at=0, key=None, val=None)
     losing = _J([{"id": i, "symbol": "NQ=F", "strategy": "core", "setup": None, "r_multiple": -1.1, "opened_ts": 0} for i in range(3)])
@@ -167,3 +171,55 @@ def test_fill_check_rejects_chasing_past_the_signal_close():
     ok, why = quality.fill_check(mk(1.0990), "EURUSD=X", "core", {}, c)            # 0.20R worse: skip
     assert not ok and "past the signal close" in why
     assert quality.fill_check(mk(1.1010), "EURUSD=X", "core", {}, c)[0]            # better fill: fine
+
+
+def test_gate_probation_tier_and_risk_cap():
+    c = {"gate": dict(guard.DEFAULTS), "sizing": {"enabled": True, "base_risk_pct": 1.5, "low_sample_n": 20,
+          "skip_expectancy_r": 0.0, "skip_min_n": 20, "negative_risk_pct": 1.0, "tiers": [[60, 3.0], [50, 2.5], [0, 2.0]]}}
+    # full bar still required for the full tier
+    assert guard.strategy_tier(_rules(), "core", None, c) == ("full", "")
+    assert guard.evaluate(_rules(), "core", "NQ=F", None, c)[0] == "full"
+    # smaller positive val+test -> probation, not a hard reject
+    rules = _rules(val=(15, 0.05), test=(6, 0.01), held=(5, 0.20))
+    assert guard.strategy_tier(rules, "core", None, c)[0] == "probation"
+    assert guard.symbol_tier(rules, "core", "NQ=F", None, c)[0] == "probation"
+    assert guard.evaluate(rules, "core", "NQ=F", None, c) == ("probation", "")
+    assert guard.check(rules, "core", "NQ=F", None, c)[0]
+    # just below probation still rejected
+    assert not guard.strategy_ok(_rules(val=(14, 0.4), test=(6, 0.2)), "core", None, c)[0]
+    assert not guard.strategy_ok(_rules(val=(20, 0.4), test=(5, 0.2)), "core", None, c)[0]
+    # a full strategy + probation symbol is overall probation; risk caps at 1%
+    rules = _rules(val=(40, 0.2), test=(20, 0.1), held=(5, 0.20))
+    assert guard.evaluate(rules, "core", "NQ=F", None, c)[0] == "probation"
+    wr = {"status": "ok", "direction": "SHORT", "band": [55, 75], "n": 40, "win_rate": 62, "avg_r": 0.2}
+    sz = sizing.apply_tier(sizing.choose(wr, c), "probation", c)
+    assert not sz["skip"] and sz["risk_pct"] == 1.0 and "probation" in sz["reason"]
+    # full tier is not capped to 1%
+    sz_full = sizing.apply_tier(sizing.choose(wr, c), "full", c)
+    assert sz_full["risk_pct"] == 3.0
+
+
+def test_gate_negative_test_is_not_saved_by_regime():
+    c = {"gate": dict(guard.DEFAULTS)}
+    rules = _rules(val=(80, 0.18), test=(41, -0.36), held=(8, 0.11))
+    import time as _t
+    rules["regime"] = {"computed": int(_t.time()), "strategies": {"core": {"state": "on", "scopes": [], "reason": "recent window looked fine"}}}
+    # switched_on is only true when the strategy is NOT already enabled
+    rules["strategies"]["core"]["enabled"] = False
+    ok, why = guard.strategy_ok(rules, "core", None, c)
+    assert not ok and "losing untouched test" in why
+    assert guard.evaluate(rules, "core", "NQ=F", None, c)[0] == ""
+
+
+def test_allow_passes_disabled_strategy_with_oos_edge():
+    from flowdesk import learning
+    # Break & retest used to stay disabled because train+validation combined lost money, despite a strong test
+    rules = {"strategies": {"core": {"enabled": False,
+                                     "stats": {"val": {"n": 74, "exp_r": 0.23, "win_rate": 60, "total_r": 17, "t": 1.5},
+                                               "test": {"n": 34, "exp_r": 0.31, "win_rate": 62, "total_r": 10, "t": 1.2}}}},
+             "symbols": {"ES=F": {"heldout": {"core": {"n": 12, "exp_r": 0.86, "win_rate": 83}}}},
+             "blocks": [], "regime": {}}
+    ok, why = learning.allow(rules, "core", "ES=F", {}, 70)
+    assert ok, why
+    ok, why = learning.allow(rules, "core", "EURUSD=X", {}, 70)
+    assert not ok and "not proven" in why

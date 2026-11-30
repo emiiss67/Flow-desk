@@ -217,9 +217,11 @@ class Bot:
         sz = sizing.choose(r["winrate"], self.cfg)
         r["sizing"] = sz
         ok, why = learning.allow(rules, stream, sym, {k: v for k, v in feats.items()}, r.get("confluence"))
+        tier = "full"
         if ok:
             from . import guard
-            ok, why = guard.check(rules, stream, sym, self.j, self.cfg, feats=feats, score=r.get("confluence"))
+            tier, why = guard.evaluate(rules, stream, sym, self.j, self.cfg, feats=feats, score=r.get("confluence"), review=True)
+            ok = bool(tier)
         if ok:
             from . import eod
             blk, why = eod.entry_block(sym, c=self.cfg)
@@ -230,8 +232,11 @@ class Bot:
             ok, why = self.b.can_open(sym, setup, r["decision"])
         if ok and sc.get("require_killzone") and not killzone():
             ok, why = False, "outside killzone"
-        if ok and sz["skip"]:
-            ok, why = False, sz["reason"]
+        if ok:
+            sz = sizing.apply_tier(sz, tier, self.cfg)
+            r["sizing"] = sz
+            if sz["skip"]:
+                ok, why = False, sz["reason"]
         t = None
         mult = self.usd_mult(sym, r["levels"]["entry"]) if ok else None
         if ok and not mult:

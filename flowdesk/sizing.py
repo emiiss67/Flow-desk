@@ -54,3 +54,17 @@ def choose(wr: dict | None, cfg: dict | None = None) -> dict:
         if win >= float(lo):
             return {"risk_pct": float(r), "reason": f"{float(r):g}% - {tag}", "skip": False}
     return {"risk_pct": base, "reason": f"base {base:g}%", "skip": False}
+
+
+def apply_tier(sz: dict, tier: str | None, cfg: dict | None = None) -> dict:
+    """Cap risk at ~1% when the evidence gate only qualifies the combo on probation (smaller OOS sample)."""
+    if not sz or sz.get("skip") or tier != "probation":
+        return sz
+    cap = float(((cfg or {}).get("gate") or {}).get("probation_risk_pct") or DEFAULT.get("probation_risk_pct") or 1.0)
+    out = dict(sz)
+    if out.get("risk_pct", 0) > cap:
+        out["risk_pct"] = cap
+        out["reason"] = (sz.get("reason") or "") + f"; capped at {cap:g}% (probation: smaller out-of-sample sample)"
+    elif "probation" not in (sz.get("reason") or ""):
+        out["reason"] = (sz.get("reason") or "") + f"; probation {out.get('risk_pct'):g}%"
+    return out

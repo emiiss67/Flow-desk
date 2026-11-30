@@ -100,7 +100,10 @@ def test_cycle_blocks_losers_versions_and_rollback(world):
     # every enabled extra strategy earned it on validation, never on the test segment
     for k, st in r1["strategies"].items():
         if k in S.STRATEGIES and st["enabled"]:
-            assert st["stats"]["val"]["exp_r"] > 0 and st["stats"]["val"]["n"] >= L.LIMITS["enable_min_n"]
+            v, te = st["stats"]["val"], st["stats"].get("test") or {}
+            full = v["exp_r"] > 0 and v["n"] >= L.LIMITS["enable_min_n"]
+            prob = v["n"] >= 15 and (v["exp_r"] or 0) > 0 and (te.get("n") or 0) >= 6 and (te.get("exp_r") or 0) > 0
+            assert full or prob or st.get("symbols_on"), (k, v, te, st.get("symbols_on"))
     ok, why = L.allow(r1, "core", "EURUSD=X", {"session": "late"}, 70)
     assert not ok and "late" in why
     assert L.allow(r1, "core", "EURUSD=X", {"session": "london"}, 70)[0] or r1["symbols"]["EURUSD=X"]["blocked"]

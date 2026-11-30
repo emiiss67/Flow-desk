@@ -367,3 +367,30 @@ def test_bot_runs_review_after_flat_once(monkeypatch):
 def test_status_line_and_api():
     assert "End of day" in eod.headline(get_config(), ts(2026, 11, 18, 9, 0))
     assert "flat at 23:45 (16:45 NY)" in eod.headline(get_config(), ts(2026, 11, 18, 9, 0))
+
+
+def test_review_cannot_pause_every_allowed_combo(monkeypatch):
+    """Daily-review pauses must not freeze every still-qualified setup (fail open)."""
+    s = lambda n, e: {"n": n, "win_rate": 50.0, "exp_r": e, "total_r": n * e, "t": 1.0}
+    rules = {"strategies": {"core": {"enabled": True, "stats": {"val": s(40, 0.2), "test": s(20, 0.1)}}},
+             "symbols": {"NQ=F": {"heldout": {"core": {"n": 16, "exp_r": 0.42, "win_rate": 50}}}},
+             "regime": {}}
+    c = dict(CFG, watchlist=[{"symbol": "NQ=F", "tf": "15m"}])
+    monkeypatch.setattr("flowdesk.learning.load_rules", lambda: rules)
+    j = Journal(":memory:")
+    now = NOW
+    st = {"updated": now, "pauses": [{"strategy": "core", "symbol": "NQ=F", "until": now + 86400,
+                                       "why": "losses in a row", "kind": "streak", "set": now}],
+          "blocks": [], "min_score": {}, "pause_log": []}
+    j.set("review_state", st)
+    assert review.pauses_freeze_desk(j, now, c) is True
+    # the pause is recorded but it is not allowed to block the last remaining combo
+    assert review.blocked(j, "core", "NQ=F", {}, None, now, c) == (False, "")
+    # a second qualified symbol would still be paused on NQ and trade on ES
+    rules["symbols"]["ES=F"] = {"heldout": {"core": {"n": 12, "exp_r": 0.80, "win_rate": 80}}}
+    c2 = dict(CFG, watchlist=[{"symbol": "NQ=F", "tf": "15m"}, {"symbol": "ES=F", "tf": "15m"}])
+    monkeypatch.setattr("flowdesk.learning.load_rules", lambda: rules)
+    assert review.pauses_freeze_desk(j, now, c2) is False
+    ok, why = review.blocked(j, "core", "NQ=F", {}, None, now, c2)
+    assert ok and "paused" in why
+    assert review.blocked(j, "core", "ES=F", {}, None, now, c2) == (False, "")

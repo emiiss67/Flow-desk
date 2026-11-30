@@ -65,6 +65,15 @@ gate:                         # evidence gate (flowdesk/guard.py, loss review 20
   clean_since: 1795632000     # 2026-11-25 20:40 Vilnius: trades after the management fix count for the strategy-wide live kill
   strat_live_min_n: 15
   strat_live_kill_exp: -0.25
+  # probation (2026-11-30): smaller but still positive out-of-sample sample, traded at 1% risk so the desk is not frozen
+  # when nothing meets the full 30/10 / 8-trade +0.10R bar. Live-loss kill rules are unchanged.
+  prob_val_n: 15              # strategy probation: validation >= 15 trades and > 0R ...
+  prob_val_exp: 0.0
+  prob_test_n: 6              # ... AND untouched test >= 6 trades and > 0R
+  prob_test_exp: 0.0
+  prob_sym_min_n: 5           # symbol probation: held-out >= 5 trades ...
+  prob_sym_min_exp: 0.0       # ... averaging more than 0R after costs
+  probation_risk_pct: 1.0     # cap risk at 1% on probation combos (full-tier stays on the 2-3% sizing table)
 
 eod:                          # end-of-day flat + daily mistakes review (flowdesk/eod.py, flowdesk/review.py)
   enabled: true               # false = no end-of-day close / entry block

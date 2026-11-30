@@ -204,9 +204,11 @@ def evaluate(sym: str, broker, journal, fx, cfg: dict | None = None, provider=No
             item.update(state="blocked", why=f"{learning.NAMES.get(st, st)} is not allowed on {out['name']} right now")
         else:
             ok, why = learning.allow(rules, st, sym, dict(c["feats"]), res.get("confluence"))
+            tier = "full"
             if ok:
                 from . import guard
-                ok, why = guard.check(rules, st, sym, getattr(broker, "j", None), cfg, feats=dict(c["feats"]), score=res.get("confluence"))
+                tier, why = guard.evaluate(rules, st, sym, getattr(broker, "j", None), cfg, feats=dict(c["feats"]), score=res.get("confluence"), review=True)
+                ok = bool(tier)
             if ok:
                 from . import eod
                 blk, why = eod.entry_block(sym, c=cfg)
@@ -229,7 +231,7 @@ def evaluate(sym: str, broker, journal, fx, cfg: dict | None = None, provider=No
                         wr = learning.stats_for(rules, st, sym)
                 except Exception:
                     wr = None
-                sz = sizing.choose(wr, cfg)
+                sz = sizing.apply_tier(sizing.choose(wr, cfg), tier, cfg)
                 if sz["skip"]:
                     ok, why = False, sz["reason"]
             if ok:
