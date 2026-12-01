@@ -105,7 +105,7 @@ def test_no_unsolicited_telegram():
 
 def test_config_defaults():
     c = get_config()
-    assert c["broker"]["max_positions"] == 4 and c["broker"]["max_open_risk_pct"] == 8 and c["broker"]["daily_loss_limit_pct"] == 6
+    assert c["broker"]["max_positions"] == 4 and c["broker"]["max_open_risk_pct"] == 12 and c["broker"]["daily_loss_limit_pct"] == 9
     syms = {w["symbol"] for w in c["watchlist"]}
     assert {"EURUSD=X", "GBPJPY=X", "NQ=F", "GC=F", "CL=F", "BTC-USD"} <= syms and len(syms) >= 15
 
@@ -128,16 +128,16 @@ def test_80pct_risk_not_cut_by_leverage_on_tight_forex_stop():
 def test_plan_shows_config_tier_range():
     from flowdesk.api import _risk_plan
     t = _risk_plan()
-    assert "1-3%" in t and "1.5%" in t
+    assert "1-5%" in t and "2.5%" in t
 
 
 def test_open_risk_cap_from_config_60pct():
     from flowdesk.api import _plan
     c = get_config()["broker"]
-    assert float(c["max_open_risk_pct"]) == 8 and float(c["max_same_direction_risk_pct"]) == 6
+    assert float(c["max_open_risk_pct"]) == 12 and float(c["max_same_direction_risk_pct"]) == 9
     assert int(c["max_same_direction_per_group"]) == 2
     p = _plan()
-    assert any("8% of equity" in x for x in p) and any("6% of equity" in x and "max 2" in x for x in p)
+    assert any("12% of equity" in x for x in p) and any("9% of equity" in x and "max 2" in x for x in p)
     b = PaperBroker(Journal(":memory:"), dict(CFG, starting_balance=100, max_open_risk_pct=60, max_leverage=5000))
     assert b.open("EURUSD=X", "LONG", 100, 99, 101, 102, risk_pct=35)["risk_pct"] == 35   # a single 35% trade fits
     t = b.open("GC=F", "LONG", 100, 99, 101, 102, risk_pct=35)                            # cut to the remaining 25%
