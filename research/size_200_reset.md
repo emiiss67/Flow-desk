@@ -44,3 +44,26 @@ The daily review and nightly learning work in R, not euros, so bigger euro losse
 - 2026-12-01 14:48:15 Vilnius (ts 1796129295): balance EUR 48.50 -> EUR 200.00, P&L calendar restarted at the same
   moment, daily-loss window restarted. Backup: data/flowdesk.db.bak-reset-1796129295 (full DB incl. all 106 trades).
   The open BTC cisd short (#106, EUR 0.97 risk) stayed open.
+
+## Update 2026-12-01 ~16:10 Vilnius - "higher risks and a lot bigger trades", ~EUR 50 per trade
+Owner follow-ups: much higher risk, then "trades around EUR 50 on the EUR 200 balance". Balance NOT reset again.
+
+| setting | 953d54a | 005a90e (14:56) | now |
+|---|---|---|---|
+| full-tier sizing (60%+ / 50%+ / else) | 3 / 2.5 / 2% | 5 / 4 / 3% | 25 / 22 / 20% |
+| base risk (< 20 backtest trades / win rate not ready) | 1.5% | 2.5% | 12% |
+| probation combos | 1% | 2% | 9% |
+| hard cap per trade | 3% | 5% | 25% |
+| total open risk | 8% | 12% | 50% |
+| same-direction risk | 6% | 9% | 35% |
+| daily loss limit | 6% | 9% | 40% (two 25% losers = 50 + 37.5 = 43.75% -> stops) |
+
+On EUR 200 a full-size loser costs EUR 40-50 (25%: EUR 50, 22%: EUR 44, 20%: EUR 40); short-history 12%: EUR 24;
+probation 9%: EUR 18. Risk is a % of current equity, so it shrinks after losses and grows after wins. Max 4
+positions / 2 same-direction stay; two full-size trades fill the 50% open-risk cap.
+
+Unchanged: evidence gate thresholds, live-loss kills, <= 0R skip, 0.15R cost and entry-drift caps, closed-candle
+decisions, intra-candle management fix, max positions, EOD flat, daily review + nightly learning (both in R).
+
+Risk note: at 20-25% per trade, 3 straight full-size losers leave ~EUR 84-102 and 5 leave ~EUR 47-66; the backtest
+edges behind the allowed combos are small (+0.0 to +0.3R), so drawdowns this deep are likely. Paper money only.

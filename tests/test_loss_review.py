@@ -149,10 +149,10 @@ def test_sizing_skips_negative_expectancy_and_risk_is_small():
     assert sizing.choose(wr(24, -0.52, 29), cfg)["skip"]
     for w in (80, 65, 55, 45, 10):
         s = sizing.choose(wr(w, 0.2), cfg)
-        assert not s["skip"] and s["risk_pct"] <= 5.0          # 2026-12-01: 3-5% (owner: bigger trades)
-    assert sizing.choose({"status": "computing"}, cfg)["risk_pct"] <= 2.5
+        assert not s["skip"] and s["risk_pct"] <= 25.0         # 2026-12-01: 20-25% (owner: ~EUR 50 trades, paper)
+    assert sizing.choose({"status": "computing"}, cfg)["risk_pct"] <= 12.0
     br = cfg["broker"]
-    assert br["max_risk_per_trade_pct"] <= 5 and br["max_open_risk_pct"] <= 12 and br["daily_loss_limit_pct"] <= 10
+    assert br["max_risk_per_trade_pct"] <= 25 and br["max_open_risk_pct"] <= 50 and br["daily_loss_limit_pct"] <= 40
     assert br["max_same_direction_risk_pct"] <= br["max_open_risk_pct"] and br["max_positions"] <= 5
 
 

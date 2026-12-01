@@ -1,4 +1,4 @@
-"""2026-12-01 owner request: paper balance reset to EUR 200 and bigger trades, while the safety rails and the
+"""2026-12-01 owner requests: paper balance reset to EUR 200, then "higher risks and a lot bigger trades" (~EUR 50 per trade = 20-25%), while the safety rails and the
 loss-learning loop stay in place (research/size_200_reset.md)."""
 import time
 from pathlib import Path
@@ -19,10 +19,10 @@ WR = lambda win, exp, n=40: {"status": "ok", "direction": "LONG", "band": [55, 7
 
 def test_new_size_numbers():
     s, b, g = CFG["sizing"], CFG["broker"], CFG["gate"]
-    assert s["tiers"] == [[60, 5.0], [50, 4.0], [0, 3.0]] and s["base_risk_pct"] == 2.5
-    assert g["probation_risk_pct"] == 2.0
-    assert b["max_risk_per_trade_pct"] == 5.0 and b["max_open_risk_pct"] == 12.0
-    assert b["max_same_direction_risk_pct"] == 9.0 and b["daily_loss_limit_pct"] == 9.0 and b["max_positions"] == 4
+    assert s["tiers"] == [[60, 25.0], [50, 22.0], [0, 20.0]] and s["base_risk_pct"] == 12.0
+    assert g["probation_risk_pct"] == 9.0
+    assert b["max_risk_per_trade_pct"] == 25.0 and b["max_open_risk_pct"] == 50.0
+    assert b["max_same_direction_risk_pct"] == 35.0 and b["daily_loss_limit_pct"] == 40.0 and b["max_positions"] == 4
 
 
 def test_safety_rails_unchanged():
@@ -35,13 +35,15 @@ def test_safety_rails_unchanged():
     assert CFG["mode"] == "paper"
 
 
-def test_full_tier_strong_setup_gets_5pct_probation_2pct():
+def test_full_tier_strong_setup_gets_25pct_probation_9pct():
     sz = sizing.choose(WR(62, 0.3), CFG)
-    assert sz["risk_pct"] == 5.0
-    assert sizing.apply_tier(sz, "full", CFG)["risk_pct"] == 5.0
+    assert sz["risk_pct"] == 25.0
+    assert sizing.apply_tier(sz, "full", CFG)["risk_pct"] == 25.0
     p = sizing.apply_tier(sz, "probation", CFG)
-    assert p["risk_pct"] == 2.0 and "probation" in p["reason"]
-    assert sizing.choose(WR(47, 0.2), CFG)["risk_pct"] == 3.0
+    assert p["risk_pct"] == 9.0 and "probation" in p["reason"]
+    assert sizing.choose(WR(55, 0.2), CFG)["risk_pct"] == 22.0
+    assert sizing.choose(WR(47, 0.2), CFG)["risk_pct"] == 20.0
+    assert sizing.choose(WR(55, 0.2, n=10), CFG)["risk_pct"] == 12.0          # short history
     assert sizing.choose(WR(55, -0.1), CFG)["skip"]                         # <= 0R with 20+ trades still skipped
 
 
@@ -50,10 +52,10 @@ def test_reset_to_200_and_bigger_trade_sizes():
     b = PaperBroker(j, BR)
     rec = b.reset_paper(200, "owner: fresh 200")
     assert rec["balance"] == 200 and b.balance == 200 and j.get("equity_reset")["balance"] == 200
-    t = b.open("NQ=F", "LONG", 20000, 19900, 20150, 20300, tf="15m", risk_pct=5.0)
-    assert t["risk_usd"] == pytest.approx(10.0, abs=0.01)                              # 5% of EUR 200
-    t2 = b.open("ES=F", "SHORT", 6000, 6030, 5950, 5900, tf="15m", risk_pct=15.0)
-    assert t2["risk_usd"] == pytest.approx(10.0, abs=0.01) and "capped at 5% per trade" in t2["risk_reason"]
+    t = b.open("NQ=F", "LONG", 20000, 19900, 20150, 20300, tf="15m", risk_pct=25.0)
+    assert t["risk_usd"] == pytest.approx(50.0, abs=0.01)                              # 25% of EUR 200 = EUR 50
+    t2 = b.open("ES=F", "SHORT", 6000, 6030, 5950, 5900, tf="15m", risk_pct=40.0)
+    assert t2["risk_usd"] == pytest.approx(50.0, abs=0.01) and "capped at 25% per trade" in t2["risk_reason"]
 
 
 def test_daily_loss_limit_still_stops_after_two_full_losers():
@@ -62,7 +64,7 @@ def test_daily_loss_limit_still_stops_after_two_full_losers():
     b.reset_paper(200)
     now = int(time.time())
     for sym in ("NQ=F", "GC=F"):
-        t = b.open(sym, "LONG", 100, 95, 110, 120, tf="15m", risk_pct=5.0, ts=now)
+        t = b.open(sym, "LONG", 100, 95, 110, 120, tf="15m", risk_pct=25.0, ts=now)
         b.close(t["id"], 95, "stop loss", ts=now + 1)
     assert b.daily_limit_hit()
     ok, why = b.can_open("CL=F", "x", "LONG")
@@ -72,18 +74,18 @@ def test_daily_loss_limit_still_stops_after_two_full_losers():
 def test_open_risk_cap_limits_stacking():
     b = PaperBroker(Journal(":memory:"), BR)
     b.reset_paper(200)
-    assert b.open("NQ=F", "LONG", 100, 95, 110, 120, risk_pct=5.0)
-    assert b.open("GC=F", "SHORT", 100, 105, 90, 80, risk_pct=5.0)
-    t = b.open("CL=F", "LONG", 100, 95, 110, 120, risk_pct=5.0, setup="y")
-    assert t is None or t["risk_pct"] <= 2.01                                # 12% open-risk cap
+    assert b.open("NQ=F", "LONG", 100, 95, 110, 120, risk_pct=25.0)
+    assert b.open("GC=F", "SHORT", 100, 105, 90, 80, risk_pct=25.0)
+    t = b.open("CL=F", "LONG", 100, 95, 110, 120, risk_pct=25.0, setup="y")
+    assert t is None                                                          # 50% open-risk cap full
 
 
 def test_loss_learning_still_pauses_with_bigger_eur_losses():
-    """The daily review works in R, so EUR 10 losses on EUR 200 still trigger the same pauses."""
+    """The daily review works in R, so EUR 50 losses on EUR 200 still trigger the same pauses."""
     j = Journal(":memory:")
     E.add_trade(j, feats={"htf_align": "against"}, closed=E.NOW - 7000)
     E.add_trade(j, feats={"htf_align": "against"}, closed=E.NOW - 3000)
-    j.x("UPDATE trades SET pnl_usd = -10.0, risk_usd = 10.0")
+    j.x("UPDATE trades SET pnl_usd = -50.0, risk_usd = 50.0")
     s = review.run(j, None, None, now=E.NOW, events=[], c=E.CFG, write_file=False)
     assert any(a["kind"] == "pause" and a["symbol"] == "EURUSD=X" for a in s["actions"])
     assert review.blocked(j, "core", "EURUSD=X", {}, None, E.NOW + 60)[0]
